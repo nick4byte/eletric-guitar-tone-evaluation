@@ -1,0 +1,1 @@
+{"analysis": "crest 6.39 遠高於 reference 4.01 且 flatness 只有 1/35，破音量嚴重不足是主因；logmel 第16 band 之後快速崩落、treble 占比 0.0064 對 0.051，高頻也大缺——先大補 gain 與 treble，下輪再看 presence 是否仍不足", "adjustments": [{"control": "gain", "direction": "+", "amount": "大"}, {"control": "treble", "direction": "+", "amount": "大"}], "done": false}

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Tone Meter</title>
+<style>
+  :root { --bg:#111418; --card:#1b2026; --fg:#e8eaed; --dim:#8a93a0;
+          --good:#2a9d8f; --mid:#e9c46a; --bad:#e76f51; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--fg); min-height:100vh;
+         font-family:-apple-system,"Noto Sans TC",sans-serif;
+         display:flex; flex-direction:column; align-items:center;
+         padding:20px 16px; gap:14px; }
+  h1 { font-size:15px; font-weight:600; color:var(--dim); letter-spacing:2px; }
+  #scoreCard { width:100%; max-width:420px; background:var(--card);
+               border-radius:20px; padding:26px 20px 20px; text-align:center; }
+  #score { font-size:96px; font-weight:800; line-height:1;
+           font-variant-numeric:tabular-nums; transition:color .25s; }
+  #bar { height:10px; border-radius:5px; background:#2a3038; margin-top:18px;
+         overflow:hidden; }
+  #fill { height:100%; width:0%; border-radius:5px;
+          background:var(--good); transition:width .25s,background .25s; }
+  #sub { margin-top:10px; color:var(--dim); font-size:13px; }
+  #warn { display:none; width:100%; max-width:420px; background:#4a2f12;
+          color:#ffcf99; border:1px solid #8a5a20; border-radius:14px;
+          padding:12px 16px; font-size:15px; text-align:center; }
+  #coach { width:100%; max-width:420px; background:var(--card);
+           border-radius:20px; padding:18px 20px; }
+  #askBtn { width:100%; padding:16px; font-size:18px; font-weight:700;
+            border:0; border-radius:14px; background:var(--good); color:#fff; }
+  #askBtn:disabled { background:#2a3038; color:var(--dim); }
+  #advice { margin-top:14px; font-size:15px; line-height:1.7; color:var(--fg);
+            white-space:pre-wrap; min-height:1em; }
+  #advice .adj { display:inline-block; background:#24473f; color:#9fe3d4;
+                 border-radius:8px; padding:2px 10px; margin:3px 4px 3px 0;
+                 font-weight:700; font-size:15px; }
+  #round { color:var(--dim); font-size:12px; margin-top:8px; }
+  footer { color:#525a64; font-size:11px; margin-top:auto; padding-top:10px; }
+</style>
+</head>
+<body>
+  <h1>TONE METER</h1>
+
+  <div id="scoreCard">
+    <div id="score">--</div>
+    <div id="bar"><div id="fill"></div></div>
+    <div id="sub">對照原曲片段的即時相似度</div>
+  </div>
+
+  <div id="warn">⚠ 音域與目標段落差太多，請在原曲把位附近彈</div>
+
+  <div id="coach">
+    <button id="askBtn" onclick="ask()">🎸 問 AI 教練</button>
+    <div id="advice"></div>
+    <div id="round"></div>
+  </div>
+
+  <footer>AMB82-mini edge scoring · AI coach via cloud</footer>
+
+<script>
+const S = document.getElementById('score'), F = document.getElementById('fill'),
+      W = document.getElementById('warn'), A = document.getElementById('advice'),
+      R = document.getElementById('round'), B = document.getElementById('askBtn');
+function color(v){ return v >= 90 ? 'var(--good)' : v >= 75 ? 'var(--mid)' : 'var(--bad)'; }
+
+async function poll(){
+  try {
+    const r = await fetch('/score'); const d = await r.json();
+    if (d.score != null) {
+      S.textContent = Math.round(d.score);
+      S.style.color = color(d.score);
+      F.style.width = d.score + '%';
+      F.style.background = color(d.score);
+    }
+    W.style.display = d.register_warning ? 'block' : 'none';
+  } catch(e) {}
+}
+setInterval(poll, 250); poll();
+
+const AMT = {'小':'小幅','中':'中幅','大':'大幅'};
+async function ask(){
+  B.disabled = true; B.textContent = '教練思考中…';
+  A.textContent = '';
+  try {
+    const r = await fetch('/coach_demo', {method:'POST'});
+    const d = await r.json();
+    const adv = d.advice;
+    let html = '';
+    if (adv.adjustments && adv.adjustments.length) {
+      html += adv.adjustments.map(a =>
+        `<span class="adj">${a.control.toUpperCase()} ${a.direction === '+' ? '調高' : '調低'}（${AMT[a.amount]||a.amount}）</span>`
+      ).join('') + '<br>';
+    }
+    html += (adv.analysis || '');
+    if (adv.done) html += '<br>✅ 已經很接近原曲，收工！';
+    A.innerHTML = html;
+    R.textContent = `第 ${d.round + 1} 輪 · ${d.source === 'rules' ? '離線規則' : 'Claude API'}`;
+  } catch(e) { A.textContent = '連不上教練 server'; }
+  B.disabled = false; B.textContent = '🎸 問 AI 教練';
+}
+</script>
+</body>
+</html>
