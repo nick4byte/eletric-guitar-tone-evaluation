@@ -127,6 +127,14 @@ def coach_reset():
     _coach["agent"] = ToneCoachAgent(ref_prof)
     return jsonify({"ok": True})
 
+@app.route("/coach/config", methods=["GET", "POST"])
+def coach_config():
+    """ME-90 有開哪些區域：POST {"sections": ["od", "eq"]}（pre / od / eq），me90_live.py 會自動送"""
+    import agent as A
+    if request.method == "POST":
+        A.set_me90_sections(request.get_json(force=True).get("sections", []))
+    return jsonify({"rig": A.RIG, "sections": sorted(A.ME90_SECTIONS), "knobs": A.me90_knobs()})
+
 @app.route("/coach", methods=["POST"])
 def coach():
     """輸入: 板端一輪的 {profile, score}（~400B）
@@ -185,4 +193,5 @@ def analyze():
                     "advice": advice, "advice_source": "llm" if ai else "rules"})
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    # macOS 的 AirPlay 接收器占用 5000（連過去會回 403），所以用 5050
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5050)))

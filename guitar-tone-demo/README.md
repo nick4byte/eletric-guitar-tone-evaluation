@@ -1,144 +1,153 @@
 # 電吉他 Tone 評分與 AI 調音教練（AMB82-mini）
 
-對照原曲片段，即時評分使用者的電吉他音色，並由 LLM agent 給出效果器／音箱的
-具體調整建議。評分在 AMB82-mini 板端即時完成（離線可用），AI 建議走雲端。
+把吉他手正在彈的音色和目標音色比較，AMB82-mini 板上即時算出 0–100 分；AI 教練根據每一段彈奏的頻譜，告訴你下一步要轉哪顆旋鈕、往哪個方向、轉多少。目標可以是自己錄的一段，也可以是吉他 cover 影片裡的一段。
 
-## 系統架構（雙迴圈）
-
-```
-吉他 → 效果器 → PCM1808 (line-in→I2S ADC) → AMB82-mini
-                                              │
-        ┌─────── 快迴圈（板端，不連網）────────┤
-        │ frame(1024點,hop512,16kHz)          │
-        │  → Hann 窗 → FFT → 功率譜            │
-        │  → mel filterbank 查表(32 band)      │
-        │  → log-mel EMA(α=0.06)              │
-        │  → 與 reference profile 做           │
-        │    mean-centered cosine → 0-100 分   │
-        │  → median-9 顯示濾波                 │
-        │  （F0 音域守衛並行）                  │
-        └──→ 手機網頁每 0.25s 更新分數          │
-                                              │
-        ┌─────── 慢迴圈（LLM agent）───────────┘
-        │ 手機頁按「問 AI 教練」
-        │  → 板子 POST ~400B 特徵 JSON 到 server /coach
-        │  → LLM 讀(reference特徵, 本輪特徵, 歷屆建議與分數變化)
-        │  → 回結構化旋鈕指令 {analysis, adjustments[], done}
-        │  → 使用者照做再彈，下一輪 agent 依結果修正策略
-        └─ 無 API key 時自動退回規則建議（demo 不怕斷網）
-```
-
-- 顯示介面：手機瀏覽器開板子 IP（板子 serve `ui.html`），不用裝 app。
-  板子沒有螢幕，而且實機會和效果器一起放地板，手機是合理的顯示位置。
-- Demo 網路拓撲：手機開熱點當路由器，板子（station）與跑 server 的筆電
-  連同一熱點。不要用板子開 AP（AP+STA 併行連外網在此晶片上未確認）。
-
-## 為什麼是這個架構（官方規格查證結論）
-
-1. **AMB82-mini 沒有 3.5mm line-in**：輸入只有板上類比 mic 和 I2S。
-   效果器 line out 需經 PCM1808 這類 line-in ADC 模組轉 I2S 進板。
-2. **SDK 原生錄音是 MP4(AAC) 不是 WAV**：但本架構板子不需要錄檔——
-   原曲片段用同一條特徵 pipeline 轉成 reference profile（~407 bytes JSON）
-   存板上即可，板子從頭到尾不用解碼音檔。
-3. **NPU（0.4 TOPS）是 INT8/INT16 CNN 推論引擎，做不了 STFT**：
-   FFT 在 KM4 CPU 跑（CMSIS-DSP），估算 <5% CPU。NPU 保留給未來的
-   INT8 tone 分類模型（延伸項）。
-
-## 功能清單
-
-| 功能 | 所在 | 狀態 |
-|---|---|---|
-| 即時 tone 評分（0-100，對照 reference） | 板端 | 已驗證（模擬） |
-| 分數顯示濾波（median-9，0.25s 刷新） | 板端 | 已驗證 |
-| 音域守衛（F0 偏移 >0.65 八度 → 換把位警告） | 板端 | 已驗證 |
-| 多輪 LLM 調音教練 agent（結構化旋鈕指令） | 雲端 | 已驗證 |
-| 離線規則建議 fallback | 雲端 | 已驗證 |
-| 手機儀表板（分數／警告／問教練） | 板端 serve | 已驗證（Flask 模擬） |
-| 時變效果特徵（fine_flux / env_DR / cepstrum） | 實驗完成 | 未整合進評分 |
-
-## 訊號處理：預想場景與對策
-
-| 場景 | 問題 | 對策 | 驗證數字 |
-|---|---|---|---|
-| 演奏間隙、停下來調旋鈕 | 靜音汙染特徵 | 靜音閘（RMS<門檻的 frame 不更新 EMA），分數凍結在最後值 | — |
-| 撥弦 attack 瞬間 | 分數單點尖波 | 顯示端 median-9 濾波（突波進 p95 不進中位數） | 抖動 -20% |
-| 邊轉旋鈕邊看分數 | 反應要快又要穩 | 固定 EMA(α=0.06)+median；實測不需自適應窗 | settle 0.4~0.75s |
-| 使用者彈不準／彈不同內容 | 分數會不會失真 | 評分無時間對齊、比平均頻譜形狀，內容天然不敏感 | 換樂句仍 98.2 |
-| 彈錯把位（高八度） | 分數下滑被誤讀成 tone 問題 | F0 音域守衛（F0 與 tone 解耦）→ 顯示換把位警告 | 高八度 0.73⚠、爛tone 0.26 不誤報 |
-| chorus/flanger 等調變效果 | 時間平均頻譜看不到（盲區） | fine_flux 中位數（細結構連續漂移 vs 換音符稀疏跳變） | 分離度 7.4/7.6 |
-| compressor | 同上盲區 | env_DR（包絡 p95/p20） | 分離度 5.1 |
-| delay | 同上盲區＋想知道延遲時間 | cepstrum 峰（16384 點 FFT 每秒一次） | 280/150ms 誤差 0ms |
-| 使用者亂調、agent 建議推過頭 | 分數下降卻重複同樣建議 | agent 帶歷史：上輪建議 vs 實際變化比對，會反向修正 | 5 輪收斂 73.6→95.5 |
-| Demo 現場斷網 | LLM 叫不到 | 評分本來就在板端；建議退回規則引擎 | — |
-| reference 段落較長（真實歌曲 5~20 秒） | 單條 EMA 會偏重段落尾端、描述子與 live 統計量不一致 | 兩種統計量分工：瞬時 EMA 給即時顯示（會隨段內內容 ±數分波動，屬設計行為）；`run_segment()`「EMA 快照全段平均」給 reference 建立與 agent 每輪量測（整段等權重、同統計量可直接比） | 段落 API 自比=100、agent 恢復 5 輪收斂 |
-
-設計原則：每個對策都有對應實驗（exp_*.py），失敗的路徑也保留在註解裡
-（例如：自適應 EMA 無法區分換音符與轉旋鈕、能量重心音域守衛被 tone 汙染、
-MFCC 自相似度與 onset ACF 偵測 delay 漏報的原因）。
-
-## 檔案導覽
+## 系統架構
 
 ```
-synth.py            測試音訊合成（Karplus-Strong + 破音 + tone EQ + cab）
-board_rt.py         ★板端參考實作 BoardToneMeter（C++ 移植的 1:1 藍本）
-                    含 mel 表輸出成 C header（out/mel_table.h）
-agent.py            ★ToneCoachAgent 多輪調音教練（LLM/規則雙 policy）
-analyze.py          雲端完整評分（CQT+MFCC，當板端的驗證基準）
-server.py           Flask：/coach /advise /analyze + 手機頁 /ui /score
-ui.html             手機儀表板（移植時整份塞進 .ino 字串）
-board_sim.py        早期板端 STFT 上傳模擬（已被 board_rt 取代，留作紀錄）
-validate.py         雲端評分鑑別度驗證
-validate_rt.py      板端 vs 雲端一致性（r=0.999）+ 即時爬升驗證
-exp_tracking.py     追蹤延遲實驗（步階/連續旋鈕）
-exp_timedomain.py   時域 vs 頻域旋鈕偵測（crest 對 gain sep=3.7）
-exp_timefx.py       時變效果盲區 + fine_flux/env_DR
-exp_xcorr.py        delay 偵測三法比較（cepstrum 勝出）
-exp_register.py     內容敏感度 + F0 音域守衛
-tests/test_all.py   全套 unit tests（35 項）
-amb82_recorder/
-  amb82_tone_meter.ino   ★板端即時版（主線，待實機測試）
-  amb82_recorder.ino     錄音上傳版（備用方案）
-out/                生成的音檔、圖、profile、mel_table.h
+電吉他 → BOSS ME-90（實體旋鈕）→ USB-C → Mac：me90_live.py
+                                            │  48 kHz → 16 kHz，每包 512 樣本
+                                            ├─ UDP 5005 ─→ AMB82-mini：即時評分（每 32 ms）
+                                            │                ├─ LCD（2.4 吋 ILI9341）：分數、建議
+                                            │                └─ HTTP 80：手機網頁 ui.html、/score
+                                            │
+                                            └─ 彈一段、停下來 → 這一段的頻譜特徵（約 440 bytes）
+                                                 → server.py /coach（AI 教練）→ 旋鈕建議
+                                                 → 語音唸出來（macOS say）
 ```
+
+- **快迴圈（板上，不需要網路）**：1024 點 FFT、32 band log-mel、EMA（α = 0.04）、和目標比 mean-centered cosine，再扣 crest（破音量）懲罰，median-9 顯示。純 C，Cortex-M33 上每 frame 平均約 1 ms（預算 32 ms）。
+- **慢迴圈（AI 教練）**：每一段彈奏的平均頻譜送到 `server.py`。有 `ANTHROPIC_API_KEY` 時用 Claude API，沒有時用規則版（`agent.ME90Policy`），斷網也能用。
+- **聲音進板子的方式**：AMB82-mini 沒有 line-in，原本規劃用 PCM1808 轉 I2S；目前改成 Mac 透過 WiFi（UDP）送 PCM，評分一樣在板上算。
+
+## 實驗結果
+
+### BOSS ME-90 實測（2026-12-21）
+
+目標是 EQ 三顆置中、OD/DS 開，彈 Em 和弦＋E 小調五聲音階（固定 4 秒循環）。起點把 EQ TREBLE 轉到最大、MIDDLE 轉到最小，照規則版教練調：14 → 42 → 84 → 97 → 100，第 7 輪教練說接近目標。
+
+![ME-90 實測](docs/figures/me90_rounds.png)
+
+右圖是每一輪三個頻段和目標差幾 dB。第 4 輪分數已經 97，但高頻還多 2 dB、中頻少 2 dB；分數對小的 EQ 差異不敏感，所以教練用三區差異決定要不要繼續調，不看分數。單顆旋鈕轉到底時（BASS / MIDDLE / TREBLE 的 ± 方向，DRIVE 偏小），教練都能選對旋鈕。
+
+### 真實錄音：September 吉他 cover
+
+拿 cover 的 0–20 秒當目標，同一個音色彈別段是 91 分（內容不同造成的誤差底線），音色真的不同時要低於這條線。
+
+![真實歌曲](docs/figures/song_ladder.png)
+
+### 評分的鑑別度（合成音）
+
+一樣 100、接近 96.9、差很多 71.4。
+
+![鑑別度](docs/figures/validation.png)
+
+### 板上演算法和完整版評分一致
+
+左：板上的簡化版（FFT + 32 band log-mel EMA）和完整版（CQT + MFCC）分數相關係數 0.999。右：模擬一邊轉旋鈕一邊彈，分數往目標爬升。
+
+![一致性](docs/figures/validation_rt.png)
+
+### 分數跟得上旋鈕
+
+左：音色突然改變後，原始分數 0.64 秒、顯示分數（median-9）0.77 秒到位。右：旋鈕轉動的 5 秒裡，分數一路跟著上升。
+
+![追蹤](docs/figures/tracking.png)
+
+### AI 教練收斂（模擬）
+
+模擬使用者照建議轉旋鈕（幅度有 ±30% 誤差）。LLM 第 1 輪就把分數從 73.6 拉到 86.2，規則版是 79.6；兩者都在 4–5 輪到 95 以上。
+
+![教練收斂](docs/figures/agent_loop.png)
+
+## 需要的東西
+
+- AMB82-mini（V2）＋ 2.4 吋 ILI9341 SPI LCD（接線：CS→D12、DC→D4、RESET→D5、MOSI→D13、SCK→D15、LED/VCC→3V3）
+- BOSS ME-90，Mac 要裝 BOSS 官網的 ME-90 Driver for macOS（裝完重開機）
+- Mac：Python 3、`brew install arduino-cli`（板子套件用 early 版，`./firmware/ard.sh setup` 會裝）
+- 手機開熱點，板子和 Mac 連同一個熱點；macOS 防火牆要允許 Python 連入，板子才連得到 `server.py`
+
+第一次用之前：
+- 複製 `firmware/m7_board_web/wifi_secrets.h.example` 成 `wifi_secrets.h`，填熱點名稱和密碼（`m3_board_score` 也一樣）
+- ME-90 的 USB 輸入有 4 個聲道，程式會全部打開、用前兩個（效果處理後的聲音）。只開 2 個聲道時 ME-90 會變小聲、變暗
+- 測試時不要動吉他的音量鈕和 ME-90 的總音量，教練要靠各頻段的音量判斷是哪顆 EQ 的問題
 
 ## 怎麼跑
 
 ```bash
-pip install numpy scipy librosa soundfile matplotlib flask
-python3 synth.py          # 生成測試音檔
-python3 board_rt.py       # 板端評分模擬
-python3 agent.py          # agent 閉環調音模擬
-python3 -m unittest tests.test_all -v    # 全套測試
-python3 server.py         # 起 server 後手機/瀏覽器開 http://<ip>:5000/ui
-# LLM 建議：export ANTHROPIC_API_KEY=... 後 /coach 走 Claude API
+pip install -r requirements.txt
+
+# 1. 錄目標（ME-90 調好目標音色，照固定的段落彈 15 秒）
+python me90_live.py --record-ref 15
+#    或從吉他影片挑一段當目標
+python make_ref_from_media.py 影片.mp4 --scan
+python make_ref_from_media.py 影片.mp4 --start 0:55 --length 15
+
+# 2. 燒錄板子（目標寫在 header 裡；WiFi 帳密：複製 wifi_secrets.h.example 成 wifi_secrets.h）
+./firmware/ard.sh upload firmware/m7_board_web
+
+# 3. AI 教練
+TONE_RIG=me90 python server.py            # 要用 Claude API 就先 export ANTHROPIC_API_KEY=...
+
+# 4. 現場（加 --session 會錄下 Demo，--camera 同時錄攝影機）
+python me90_live.py --udp 板子IP --session demo1 --camera 0
+
+# 5. 做成影片（分數、教練建議、頻譜、字幕、鏡頭畫面、吉他聲和教練語音）
+python make_demo_video.py out/sessions/demo1 [--intro out/target_clip.mp4]
 ```
 
-## 關於「要不要改寫成 C++」
+操作只有：**彈一段 → 停下來 → 聽教練 → 轉旋鈕 → 再彈一段**。停下來超過 1.5 秒（一段至少 4 秒），程式就自動用這一段問教練，不用碰電腦。
 
-**板子本來就不跑 Python——該是 C++ 的部分已經是 C++。** 分工如下：
+沒有 ME-90 時可以用虛擬吉他＋虛擬效果器：`python virtual_pedal.py --udp 板子IP`。
 
-- **板端（必須 C++）**：`amb82_tone_meter.ino` 就是板端實作，依官方 Arduino
-  SDK API 撰寫。`board_rt.py` 的角色是它的「可驗證藍本」：兩者邏輯 1:1，
-  所有演算法決策（α、門檻、median 窗口）先在 Python 裡用實驗定好，
-  C++ 照抄常數即可。mel filterbank 由 Python 預先算好輸出成
-  `mel_table.h` 常數表，板上不需要任何浮點超越函式以外的複雜運算。
-  待實機完成的只有三處：audio callback 掛法、CMSIS-DSP rfft 的輸出格式
-  對齊、ref_profile 從 SD 卡載入。
-- **雲端 server（留 Python 即可）**：跑在筆電/雲端主機上，瓶頸是 LLM API
-  的 1~3 秒網路延遲，不是 Python 本身；/coach 只做 JSON 組裝，耗時 <1ms。
-  改寫 C++ 沒有收益。
-- **速度疑慮的量化**：板端運算量為 1024 點 FFT × 31.25 次/秒 + 32×513
-  查表乘加，在 500MHz Cortex-M33 上估 <5% CPU；Python 模擬在 PC 上
-  即時率約數十倍於實時。實機上第一件事就是用 micros() 量 processFrame()
-  耗時確認 <<32ms（已列待辦）。
+測試（46 項，約 3 秒）：`python -m unittest tests.test_all tests.test_me90`
+
+`out/` 是程式產生的檔案（目標、錄音、Demo 紀錄），不放在 repo 裡；錄目標、跑測試或實驗時會自動建立。README 用到的實驗圖放在 `docs/figures/`。
+
+## 檔案
+
+```
+me90_live.py          ME-90 現場：送 UDP 給板子、自動問教練、語音、錄 Demo（聲音／分數／建議／攝影機）
+make_demo_video.py    把 Demo 紀錄做成影片
+make_ref_from_media.py  從吉他影片或音檔挑一段當目標（--scan 找穩定的段落）
+virtual_pedal.py      虛擬吉他＋虛擬效果器（Gain / Treble / Mid / Presence），沒有實體效果器時用
+server.py             Flask：/coach（AI 教練）、/coach/reset、/coach/config，以及 demo 模式 /ui
+agent.py              ToneCoachAgent：Claude API 或規則版（ME90Policy / RulePolicy）
+board_rt.py           板上演算法的 Python 版本（C 程式照它移植，數值逐 frame 比對過）
+ui.html               手機網頁（板子 serve）
+firmware/
+  m7_board_web/       ★板上主程式：UDP 收音、評分、HTTP、LCD、轉發教練
+  m3_board_score/     開機自我測試（FFT、分數對 Python、耗時）
+  m1_i2s_probe/ m2_udp_probe/ lcd_test/   各硬體步驟的測試程式
+  ard.sh              arduino-cli 編譯／燒錄／序列埠（燒錄時手動：按住 UART_DOWNLOAD、按 RESET、放開、按 Enter）
+tools/gen_board_headers.py   產生板子用的 header（mel 表、目標、ui.html）
+tests/test_all.py     演算法測試（36 項）
+tests/test_me90.py    ME-90 流程測試（教練規則、自動問教練、語音、字幕、影片目標）
+analyze.py            完整版評分（CQT + MFCC），當驗證基準
+synth.py、song_test.py、validate*.py、exp_*.py   合成音、真實歌曲測試、實驗
+amb82_recorder/       早期版本（錄音上傳），已被 firmware/m7_board_web 取代
+server/               早期版本的上傳評分 server
+docs/figures/         README 用的實驗圖
+```
+
+## 設計重點
+
+| 狀況 | 問題 | 做法 |
+|---|---|---|
+| 停下來轉旋鈕 | 靜音會汙染特徵 | 靜音閘；教練用「上次停頓之後」整段彈奏，開頭 1 秒不算 |
+| 撥弦瞬間 | 分數跳動 | 顯示用 median-9 |
+| 彈的內容不同 | 頻譜會跟著變 | 比的是整段平均頻譜形狀；目標和測試都彈同一段固定的段落 |
+| 破音量 | 純頻譜形狀幾乎分不出破音多寡 | 加 crest factor 懲罰；教練用 crest 判斷 DRIVE |
+| 「MIDDLE 少」和「BASS、TREBLE 都多」形狀一樣 | 教練容易選錯旋鈕 | 一次只建議一顆 EQ，選單獨轉它能消掉最多差異的那顆 |
+| 「MIDDLE、TREBLE 都少」和「BASS 多」形狀一樣 | 同上 | 再比各區的絕對音量（測試時不要動總音量） |
+| 分數對小的 EQ 差異不敏感（兩顆各差 6 dB 仍有 98 分） | 看到 90 分就停，旋鈕其實還沒回去 | 教練看三區差異，不看分數決定完成 |
+| 彈錯把位 | 會被誤會成音色不對 | F0 音域守衛，顯示換把位警告 |
+| 斷網 | LLM 連不到 | 評分本來就在板上；教練退回規則版 |
 
 ## 已知限制
 
-- 時變效果三特徵已實驗驗證，但尚未整合進板端 profile 與評分公式。
-- 音域守衛門檻（0.65 八度）用合成音校定，餘裕偏窄，實機須用真吉他重校。
-- 效果模擬（chorus/delay/comp）為簡化實作，僅供特徵驗證。
-- /analyze 收 MP4/AAC 需系統有 ffmpeg；收 WAV 不需要。
-- 多樂器情境需在 server 端前接音源分離（規劃中，未實作）。
-- reference 段落建議 5~20 秒、tone 一致的樂句：pipeline 是串流式、長度本身
-  無上限，但一段裡混了不同 tone（主歌+副歌）會讓 profile 失去意義。
-  短於 ~1 秒會因 EMA 暖機取樣不足而被 run_segment 拒絕。
+- 只看頻譜形狀和 crest，chorus / delay 這類時變效果還沒進評分（`exp_timefx.py` 有實驗）。
+- 目標如果是整個樂團的錄音，鼓、bass、人聲會混進頻譜；要先做音源分離。Guitar Only 的 cover 影片可以直接用。
+- ME-90 的 DRIVE 超過一半就飽和，再往上轉特徵幾乎不變。
+- 高增益時手離開琴弦的底噪（約 −53 dBFS）比板子的靜音閘（−60 dBFS）高，沒在彈時板子上的分數會亂跳（影片裡已經濾掉）。
+- PCM1808 直接接 I2S 的路線還沒做，目前聲音由 Mac 經 WiFi 送進板子。

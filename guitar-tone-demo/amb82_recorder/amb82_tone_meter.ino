@@ -31,7 +31,7 @@
 char ssid[] = "YOUR_SSID";
 char pass[] = "YOUR_PASS";
 const char* SERVER = "192.168.1.100";
-const int   PORT   = 5000;
+const int   PORT   = 5050;   // macOS 的 5000 被 AirPlay 占用
 
 AudioSetting configA(16000, 1, USE_AUDIO_AMIC);   // I2S 輸入時改 I2S 設定
 Audio audio;

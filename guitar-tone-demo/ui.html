@@ -95,7 +95,8 @@ async function ask(){
     html += (adv.analysis || '');
     if (adv.done) html += '<br>✅ 已經很接近原曲，收工！';
     A.innerHTML = html;
-    R.textContent = `第 ${d.round + 1} 輪 · ${d.source === 'rules' ? '離線規則' : 'Claude API'}`;
+    const SRC = {llm: 'Claude API', rules: '離線規則'};
+    R.textContent = SRC[d.source] ? `第 ${d.round + 1} 輪 · ${SRC[d.source]}` : '';
   } catch(e) { A.textContent = '連不上教練 server'; }
   B.disabled = false; B.textContent = '🎸 問 AI 教練';
 }

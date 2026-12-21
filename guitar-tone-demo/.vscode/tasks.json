@@ -1,0 +1,25 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "AMB82: 編譯",
+            "type": "shell",
+            "command": "./firmware/ard.sh build ${fileDirname}",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "AMB82: 燒錄",
+            "type": "shell",
+            "command": "./firmware/ard.sh upload ${fileDirname}",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "AMB82: 序列埠",
+            "type": "shell",
+            "command": "./firmware/ard.sh monitor",
+            "isBackground": true,
+            "problemMatcher": []
+        }
+    ]
+}

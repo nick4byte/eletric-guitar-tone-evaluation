@@ -30,7 +30,7 @@
 char ssid[] = "YOUR_SSID";
 char pass[] = "YOUR_PASS";
 const char* SERVER = "192.168.1.100";   // 雲端/電腦 server IP
-const int   PORT   = 5000;
+const int   PORT   = 5050;   // macOS 的 5000 被 AirPlay 占用
 
 AudioSetting configA(16000, 1, USE_AUDIO_AMIC);  // 16kHz 單聲道, 板上類比mic
 // I2S 外部輸入時改用 USE_AUDIO_I2S 相關設定（參考官方 I2S Audio 範例）

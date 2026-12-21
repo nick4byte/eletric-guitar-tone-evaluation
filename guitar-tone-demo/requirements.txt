@@ -1,0 +1,12 @@
+# 筆電端（Mac）
+numpy
+scipy
+soundfile
+sounddevice      # ME-90 / 虛擬效果器的音訊輸入輸出
+flask            # server.py（AI 教練）
+librosa          # analyze.py、server.py 的 /analyze
+anthropic        # 選用：設 ANTHROPIC_API_KEY 時走 Claude API
+matplotlib       # 實驗圖
+pillow           # make_demo_video.py
+imageio-ffmpeg   # make_demo_video.py、make_ref_from_media.py（自帶 ffmpeg）
+opencv-python    # 選用：錄 Demo 時同時錄攝影機

@@ -1,0 +1,12 @@
+# WiFi 密碼（複製 wifi_secrets.h.example 改名後填自己的）
+firmware/**/wifi_secrets.h
+
+# 程式產生的檔案：目標、錄音、Demo 紀錄、圖、影片（只放程式碼）
+out/
+*.mp4
+*.mov
+
+# Python / macOS
+__pycache__/
+*.pyc
+.DS_Store
