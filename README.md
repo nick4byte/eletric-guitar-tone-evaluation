@@ -1,0 +1,1 @@
+[![Architecture diagram of nick4byte/eletric-guitar-tone-evaluation](https://gitdiagram.com/nick4byte/eletric-guitar-tone-evaluation/diagram.png)](https://gitdiagram.com/nick4byte/eletric-guitar-tone-evaluation?utm_source=readme&utm_medium=picture)
